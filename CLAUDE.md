@@ -43,8 +43,13 @@ python3 -m http.server 8000
 # thumbnails and news images are plain crops with no border)
 python scripts/add_borders.py photo.jpg images/people/ --face
 
-# Onboard new member (from scripts/ dir)
-python onboard_member.py "First Last" --rank "grad student" --photo headshot --skip-llm
+# Onboard new member (from scripts/ dir). The bio is edited by Qwen 3.8 on
+# chat.dartmouth.edu, or by the same model on this machine when that service is
+# down or no key is set (Ollama: `ollama pull qwen3.8:27b`; another server via
+# CDL_LOCAL_LLM_URL / CDL_LOCAL_LLM_MODEL). --skip-llm keeps the bio as given.
+# Safe to re-run: a second run with --teams adds a pending invitee to the teams.
+python onboard_member.py "First Last" --rank "grad student" --photo headshot \
+    --bio "..." --website URL --github username --teams "Stock Prophet" --gmail address
 
 # Offboard member to alumni (from scripts/ dir). Updates people.xlsx, the CV
 # source and the lab-manual, then rebuilds people.html and the CV

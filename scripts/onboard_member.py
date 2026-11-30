@@ -43,7 +43,12 @@ import openpyxl
 # that path could never work for the lab's Windows and Linux members -- the
 # same people issue #14 was about. The hosted service costs the lab nothing,
 # needs no download, and answers in about a second.
-from dartmouth_chat import DartmouthChatError, chat as dartmouth_chat
+# chat_with_local_fallback asks Dartmouth first and, when that service is down
+# or no key is configured, the same Qwen model running on this machine.
+from dartmouth_chat import (
+    DartmouthChatError,
+    chat_with_local_fallback as dartmouth_chat,
+)
 from people_order import insert_item_sorted
 
 # =============================================================================
@@ -184,6 +189,11 @@ def invite_to_github_org(username: str, team_names: Optional[List[str]] = None) 
     pending = get_pending_invitations()
     if username.lower() in [p.lower() for p in pending]:
         print(f"    {username} already has a pending invitation")
+        # A team named after the invitation went out still has to reach it.
+        # GitHub accepts a team membership for an invitee and holds it as
+        # pending until the invitation is accepted.
+        if team_names:
+            return add_to_github_teams(username, team_names)
         return True
 
     all_teams = get_github_teams()

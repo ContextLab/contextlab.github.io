@@ -204,7 +204,11 @@ python onboard_member.py "First Last" --photo headshot_filename
 # With website
 python onboard_member.py "First Last" --website "https://example.com"
 
-# Skip LLM bio processing (use simple default)
+# Bios are edited by Qwen 3.8 on chat.dartmouth.edu. When that service is down
+# or DARTMOUTH_CHAT_API_KEY is not set, the same model on this machine is used
+# instead (Ollama by default: `ollama pull qwen3.8:27b`; set CDL_LOCAL_LLM_URL
+# and CDL_LOCAL_LLM_MODEL for another OpenAI-compatible local server).
+# Skip LLM bio processing (use the bio as given, or a simple default)
 python onboard_member.py "First Last" --skip-llm
 
 # With GitHub integration (invite to ContextLab org and teams)

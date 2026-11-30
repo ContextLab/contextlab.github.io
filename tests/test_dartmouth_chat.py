@@ -224,3 +224,122 @@ class TestOnboardingBios:
             "Sadie",
         )
         assert stated_pronouns(out) == {"she"}, f"changed her pronouns: {out}"
+
+
+# ---------------------------------------------------------------------------
+# The local model, and falling back to it
+# ---------------------------------------------------------------------------
+
+# A port nothing listens on: a real connection, really refused.
+CLOSED_PORT = "http://127.0.0.1:9"
+
+
+def _local_server_has_the_model() -> bool:
+    import requests
+
+    try:
+        response = requests.get(f"{dc.LOCAL_BASE_URL}/models", timeout=5)
+        ids = [m.get("id") for m in response.json().get("data", [])]
+    except (requests.RequestException, ValueError):
+        return False
+    return dc.LOCAL_MODEL in ids
+
+
+requires_local_model = pytest.mark.skipif(
+    not _local_server_has_the_model(),
+    reason=(
+        f"no local server at {dc.LOCAL_BASE_URL} serving {dc.LOCAL_MODEL} -- "
+        "start Ollama and run `ollama pull qwen3.8:27b`"
+    ),
+)
+
+
+class TestServiceDown:
+    """What a caller is told when a service cannot answer. No model needed."""
+
+    def test_a_redirect_is_reported_as_an_outage(self, monkeypatch):
+        """chat.dartmouth.edu answers an outage with a 302 to a status page.
+        Followed, that is a 200 of HTML and an error about its 'shape'."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "http://outage.example/")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            monkeypatch.setattr(
+                dc, "BASE_URL", f"http://127.0.0.1:{server.server_port}"
+            )
+            with pytest.raises(dc.DartmouthChatError) as raised:
+                dc.chat("hello", api_key="not-a-real-key")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert "redirected" in str(raised.value)
+        assert "http://outage.example/" in str(raised.value)
+
+    def test_local_chat_says_which_server_it_could_not_reach(self, monkeypatch):
+        monkeypatch.setattr(dc, "LOCAL_BASE_URL", CLOSED_PORT + "/v1")
+        with pytest.raises(dc.DartmouthChatError, match="local model server"):
+            dc.local_chat("hello", timeout=5)
+
+    def test_fallback_names_both_failures(self, monkeypatch):
+        monkeypatch.setattr(dc, "BASE_URL", CLOSED_PORT)
+        monkeypatch.setattr(dc, "LOCAL_BASE_URL", CLOSED_PORT + "/v1")
+        with pytest.raises(dc.DartmouthChatError) as raised:
+            dc.chat_with_local_fallback("hello", api_key="not-a-real-key")
+        assert "Dartmouth Chat:" in str(raised.value)
+        assert "local model:" in str(raised.value)
+
+
+@requires_local_model
+class TestLocalModel:
+    """Real calls to the model on this machine. Skipped where none runs."""
+
+    def test_a_one_word_reply_is_just_that_word(self):
+        out = dc.local_chat("Reply with exactly one word: OK", max_tokens=50)
+        assert out.strip().strip(".").upper() == "OK"
+
+    def test_reasoning_does_not_leak_into_the_reply(self):
+        out = dc.local_chat("What is 17 + 25? Answer with the number only.",
+                            max_tokens=50)
+        assert "<think>" not in out.lower()
+        assert "42" in out
+
+    def test_fallback_answers_when_dartmouth_is_unreachable(self, monkeypatch):
+        monkeypatch.setattr(dc, "BASE_URL", CLOSED_PORT)
+        out = dc.chat_with_local_fallback(
+            "Reply with exactly one word: OK", max_tokens=50,
+            api_key="not-a-real-key",
+        )
+        assert out.strip().strip(".").upper() == "OK"
+
+    def test_fallback_answers_when_no_key_is_configured(self, monkeypatch):
+        monkeypatch.setattr(dc, "get_api_key", lambda: None)
+        out = dc.chat_with_local_fallback(
+            "Reply with exactly one word: OK", max_tokens=50
+        )
+        assert out.strip().strip(".").upper() == "OK"
+
+    def test_onboarding_edits_a_bio_without_dartmouth(self, monkeypatch):
+        from onboard_member import edit_bio_with_llm, stated_pronouns
+
+        monkeypatch.setattr(dc, "BASE_URL", CLOSED_PORT)
+        submitted = (
+            "Jamie is a '29 from Austin, Texas. He studys memory and enjoys "
+            "hiking. Call him at 555-123-4567."
+        )
+        out = edit_bio_with_llm(submitted, "Jamie")
+        assert out != submitted, "the bio came back unedited"
+        assert out.startswith("Jamie")
+        assert "555-123-4567" not in out
+        assert stated_pronouns(out) == {"he"}

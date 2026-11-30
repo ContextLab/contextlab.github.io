@@ -48,6 +48,14 @@ _REASONING_SWITCHES: Dict[str, Switches] = {
 
 DEFAULT_TIMEOUT = 180
 
+# The local stand-in for when the Dartmouth service is down: any
+# OpenAI-compatible server on this machine. The defaults are Ollama's
+# address and its name for the model DEFAULT_MODEL names above.
+LOCAL_BASE_URL = os.environ.get("CDL_LOCAL_LLM_URL", "http://localhost:11434/v1")
+LOCAL_MODEL = os.environ.get("CDL_LOCAL_LLM_MODEL", "qwen3.8:27b")
+# Loading 17GB of weights into memory can take most of a minute on first use.
+LOCAL_TIMEOUT = 600
+
 API_KEY_VAR = "DARTMOUTH_CHAT_API_KEY"
 
 
@@ -203,15 +211,42 @@ def chat(
     }
     payload.update(reasoning_switches(model, reasoning))
 
+    return _complete(
+        f"{BASE_URL}/api/chat/completions", _headers(api_key), payload,
+        timeout, BASE_URL, model,
+    )
+
+
+def _complete(
+    url: str,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+    timeout: int,
+    where: str,
+    model: str,
+) -> str:
+    """POST one chat-completions request and return the reply text.
+
+    Shared by the Dartmouth service and the local model: both speak the
+    OpenAI chat-completions shape, and both can fail the same ways.
+    """
     try:
+        # A service that is down may answer with a redirect to an outage
+        # page. Followed, that is a 200 full of HTML; refused, it is a 302
+        # that says where it points, which is the more useful error.
         response = requests.post(
-            f"{BASE_URL}/api/chat/completions",
-            headers=_headers(api_key),
-            data=json.dumps(payload),
-            timeout=timeout,
+            url, headers=headers, data=json.dumps(payload), timeout=timeout,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
-        raise DartmouthChatError(f"Could not reach {BASE_URL}: {exc}") from exc
+        raise DartmouthChatError(f"Could not reach {where}: {exc}") from exc
+
+    if response.is_redirect:
+        raise DartmouthChatError(
+            f"{where} redirected the request to "
+            f"{response.headers.get('Location', 'an unnamed page')} "
+            f"({response.status_code}) -- the service is probably down"
+        )
 
     if response.status_code != 200:
         raise DartmouthChatError(
@@ -235,7 +270,10 @@ def chat(
         # `content` comes back null when a reasoning model runs out of budget
         # mid-thought. Returning "" here would quietly write an empty bio into
         # people.xlsx, so this is an error rather than a silent blank.
-        reasoning_chars = len(choice["message"].get("reasoning_content") or "")
+        message = choice["message"]
+        reasoning_chars = len(
+            message.get("reasoning_content") or message.get("reasoning") or ""
+        )
         detail = f"finish_reason={finish_reason!r}"
         if reasoning_chars:
             detail += (
@@ -247,17 +285,88 @@ def chat(
     return text
 
 
+def local_chat(
+    prompt: str,
+    model: Optional[str] = None,
+    system: Optional[str] = None,
+    max_tokens: int = 300,
+    temperature: float = 0.7,
+    timeout: int = LOCAL_TIMEOUT,
+) -> str:
+    """Send one prompt to a model running on this machine.
+
+    The stand-in for chat() while chat.dartmouth.edu is down. It talks to an
+    OpenAI-compatible server on localhost -- Ollama by default, serving the
+    same Qwen 3.8 27B the Dartmouth service runs -- and needs no API key.
+    Point it elsewhere with CDL_LOCAL_LLM_URL and CDL_LOCAL_LLM_MODEL (LM
+    Studio: http://localhost:1234/v1 and qwen/qwen3.8-27b).
+
+    Reasoning is switched off with `reasoning_effort: "none"`, which Ollama
+    honours for Qwen. Left on, the model spends the token budget thinking.
+    """
+    model = model or LOCAL_MODEL
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": False,
+        "reasoning_effort": "none",
+    }
+    return _complete(
+        f"{LOCAL_BASE_URL}/chat/completions",
+        {"Content-Type": "application/json"},
+        payload, timeout, f"the local model server at {LOCAL_BASE_URL}", model,
+    )
+
+
+def chat_with_local_fallback(prompt: str, **kwargs: Any) -> str:
+    """chat(), then local_chat() if the Dartmouth service cannot answer.
+
+    Onboarding calls this, so a bio is still edited by the same model when
+    chat.dartmouth.edu is down or no key is configured. `model`, `api_key`
+    and `reasoning` apply to the Dartmouth call only. Raises
+    DartmouthChatError naming both failures if neither can answer.
+    """
+    try:
+        return chat(prompt, **kwargs)
+    except DartmouthChatError as remote_error:
+        print(f"  Dartmouth Chat is unavailable ({remote_error});")
+        print(f"  trying the local model {LOCAL_MODEL}...")
+        local_kwargs = {
+            key: value for key, value in kwargs.items()
+            if key in ("system", "max_tokens", "temperature")
+        }
+        try:
+            return local_chat(prompt, **local_kwargs)
+        except DartmouthChatError as local_error:
+            raise DartmouthChatError(
+                f"Dartmouth Chat: {remote_error}; local model: {local_error}"
+            ) from local_error
+
+
 def main():
-    """`python dartmouth_chat.py [prompt]` -- a quick manual check."""
+    """`python dartmouth_chat.py [--local] [prompt]` -- a quick manual check."""
     import sys
 
-    if not is_configured():
+    local = len(sys.argv) > 1 and sys.argv[1] == "--local"
+    if not local and not is_configured():
         print(f"{API_KEY_VAR} is not set.")
         raise SystemExit(1)
 
     if len(sys.argv) > 1 and sys.argv[1] == "--models":
         for model in list_models():
             print(model)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--local":
+        prompt = " ".join(sys.argv[2:]) or "Say hello in exactly four words."
+        print(local_chat(prompt, max_tokens=100))
         return
 
     prompt = " ".join(sys.argv[1:]) or "Say hello in exactly four words."
