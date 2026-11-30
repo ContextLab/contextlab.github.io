@@ -287,6 +287,11 @@ class TestServiceDown:
         assert "redirected" in str(raised.value)
         assert "http://outage.example/" in str(raised.value)
 
+    def test_listing_models_reports_an_unreachable_service(self, monkeypatch):
+        monkeypatch.setattr(dc, "BASE_URL", CLOSED_PORT)
+        with pytest.raises(dc.DartmouthChatError, match="Could not reach"):
+            dc.list_models(api_key="not-a-real-key", timeout=5)
+
     def test_local_chat_says_which_server_it_could_not_reach(self, monkeypatch):
         monkeypatch.setattr(dc, "LOCAL_BASE_URL", CLOSED_PORT + "/v1")
         with pytest.raises(dc.DartmouthChatError, match="local model server"):

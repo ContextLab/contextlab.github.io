@@ -118,14 +118,29 @@ def list_models(api_key: Optional[str] = None, timeout: int = 60) -> List[str]:
             f"{BASE_URL} -> Settings -> Account -> API Keys."
         )
 
-    response = requests.get(
-        f"{BASE_URL}/api/models", headers=_headers(api_key), timeout=timeout
-    )
+    try:
+        response = requests.get(
+            f"{BASE_URL}/api/models", headers=_headers(api_key),
+            timeout=timeout, allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        raise DartmouthChatError(f"Could not reach {BASE_URL}: {exc}") from exc
+    if response.is_redirect:
+        raise DartmouthChatError(
+            f"{BASE_URL} redirected the request to "
+            f"{response.headers.get('Location', 'an unnamed page')} "
+            f"({response.status_code}) -- the service is probably down"
+        )
     if response.status_code != 200:
         raise DartmouthChatError(
             f"GET /api/models returned {response.status_code}: {response.text[:200]}"
         )
-    return sorted(m.get("id", "") for m in response.json().get("data", []))
+    try:
+        return sorted(m.get("id", "") for m in response.json().get("data", []))
+    except ValueError as exc:
+        raise DartmouthChatError(
+            f"Unexpected response shape: {response.text[:300]}"
+        ) from exc
 
 
 def strip_reasoning(text: str) -> str:
