@@ -4,7 +4,15 @@ Real calls to the real service, per the no-mocks rule. They skip when
 DARTMOUTH_CHAT_API_KEY is absent, which is the case for anyone who has not set
 one up; CI supplies it from the repository secret, so the calling method and
 the response shape are verified on every change.
+
+While DARTMOUTH_CHAT_SKIPPED below is set, the live tests (TestRealService and
+TestOnboardingBios) skip even with a key, because the service is down. They
+are not deleted and not changed. CDL_RUN_DARTMOUTH_TESTS=1 runs them anyway,
+which is how to find out that the service is back; to end the skip, set
+DARTMOUTH_CHAT_SKIPPED to "". The outage and local-model tests need no live
+Dartmouth Chat and still run.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -15,12 +23,28 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import dartmouth_chat as dc  # noqa: E402
 
 
+# Empty ends the skip. The text is the reason pytest prints for each skipped test.
+DARTMOUTH_CHAT_SKIPPED = (
+    "Dartmouth Chat is down until further notice (Jeremy, 2026-12-08); "
+    "set CDL_RUN_DARTMOUTH_TESTS=1 to run this test"
+)
+RUN_DARTMOUTH_ENV = "CDL_RUN_DARTMOUTH_TESTS"
+
+
+def _live_test_skip_reason() -> str:
+    """Why the live tests cannot run here, or "" when they can."""
+    if DARTMOUTH_CHAT_SKIPPED and not os.environ.get(RUN_DARTMOUTH_ENV, "").strip():
+        return DARTMOUTH_CHAT_SKIPPED
+    if not dc.is_configured():
+        return (
+            "DARTMOUTH_CHAT_API_KEY not set -- create a key at "
+            "chat.dartmouth.edu -> Settings -> Account -> API Keys"
+        )
+    return ""
+
+
 requires_key = pytest.mark.skipif(
-    not dc.is_configured(),
-    reason=(
-        "DARTMOUTH_CHAT_API_KEY not set -- create a key at "
-        "chat.dartmouth.edu -> Settings -> Account -> API Keys"
-    ),
+    bool(_live_test_skip_reason()), reason=_live_test_skip_reason()
 )
 
 

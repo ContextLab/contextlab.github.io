@@ -5,22 +5,29 @@ name: Test Dartmouth Chat API
 # is what proves the key still works, the model we name still exists, and the
 # response still has the shape the code unpacks.
 #
-# Runs on demand, weekly, and whenever the client or its callers change.
-# It never prints the key -- only model identifiers and generated text.
+# Normally runs on demand, weekly, and whenever the client or its callers
+# change. It never prints the key -- only model identifiers and generated text.
+#
+# Dartmouth Chat is down until further notice (2026-12-08), so the push and
+# weekly triggers are commented out and the live tests skip by default (see
+# DARTMOUTH_CHAT_SKIPPED in tests/test_dartmouth_chat.py). Running this
+# workflow by hand still calls the live service, which is how to find out that
+# it is back. When it is: restore the two triggers below and set
+# DARTMOUTH_CHAT_SKIPPED to "".
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'scripts/dartmouth_chat.py'
-      - 'scripts/onboard_member.py'
-      - '.github/workflows/test-llm-api.yml'
+  # push:
+  #   branches:
+  #     - main
+  #   paths:
+  #     - 'scripts/dartmouth_chat.py'
+  #     - 'scripts/onboard_member.py'
+  #     - '.github/workflows/test-llm-api.yml'
   workflow_dispatch:
-  schedule:
-    # Mondays, 09:30 UTC. Catches a revoked key or a retired model before an
-    # onboarding run does.
-    - cron: '30 9 * * 1'
+  # schedule:
+  #   # Mondays, 09:30 UTC. Catches a revoked key or a retired model before an
+  #   # onboarding run does.
+  #   - cron: '30 9 * * 1'
 
 jobs:
   probe:
@@ -48,25 +55,31 @@ jobs:
       - name: Run the client and bio tests against the live service
         env:
           DARTMOUTH_CHAT_API_KEY: ${{ secrets.DARTMOUTH_CHAT_API_KEY }}
+          # This job exists to call the live service, so it overrides the
+          # skip that is in force during the outage.
+          CDL_RUN_DARTMOUTH_TESTS: '1'
         run: |
           pytest tests/test_dartmouth_chat.py -v -rs --junitxml=llm-results.xml
 
       - name: Fail if the live tests skipped instead of running
         if: always()
         run: |
-          # Without the key every network test skips and the job still passes,
-          # which would leave the API silently unverified.
+          # Without the key every live test skips and the job still passes,
+          # which would leave the API silently unverified. The local-model
+          # tests are expected to skip here: the runner has no local model.
           python - <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
+          LIVE = ("TestRealService", "TestOnboardingBios")
           suite = ET.parse("llm-results.xml").getroot().find("testsuite")
-          total = int(suite.get("tests", 0))
-          skipped = int(suite.get("skipped", 0))
-          print(f"{total} collected, {skipped} skipped")
-          if total == 0:
-              sys.exit("::error::No tests ran.")
+          live = [c for c in suite.iter("testcase")
+                  if c.get("classname", "").endswith(LIVE)]
+          skipped = [c for c in live if c.find("skipped") is not None]
+          print(f"{len(live)} live tests collected, {len(skipped)} skipped")
+          if not live:
+              sys.exit("::error::No live tests ran.")
           if skipped:
-              sys.exit(f"::error::{skipped} skipped -- the key did not reach pytest.")
+              sys.exit(f"::error::{len(skipped)} live tests skipped -- the key did not reach pytest.")
           print("The live service was really exercised.")
           PY

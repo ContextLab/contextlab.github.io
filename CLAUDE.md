@@ -33,6 +33,11 @@ ruff check          # config in ruff.toml
 ruff check --fix    # apply the auto-fixable subset
 mypy                # config in mypy.ini
 
+# Dartmouth Chat is down until further notice (2026-12-08): the live tests in
+# tests/test_dartmouth_chat.py skip (DARTMOUTH_CHAT_SKIPPED there is the
+# switch) and bios use the local model. To check whether the service is back:
+CDL_RUN_DARTMOUTH_TESTS=1 python -m pytest tests/test_dartmouth_chat.py -v
+
 # Pre-push validation (lint + type check + validation + build + tests)
 cd scripts && python pre_push_check.py
 
