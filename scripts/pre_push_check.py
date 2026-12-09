@@ -34,6 +34,9 @@ def run_command(label: str, cmd: list) -> bool:
 
     ruff and mypy read ruff.toml / mypy.ini there, so the invocation matches
     both the workflow and what a contributor types by hand.
+    They run as modules of the interpreter running this script, so a ruff or
+    mypy elsewhere on PATH (one without the project's stub packages, say)
+    cannot stand in for the pinned versions.
     """
     print(f"\n{'=' * 50}")
     print(f"Running {label}...")
@@ -71,14 +74,14 @@ def main():
 
     # Step 1: Lint. Before the build, because a script that fails this is one
     # we should not be generating the site with.
-    if not run_command('ruff (lint)', ['ruff', 'check']):
+    if not run_command('ruff (lint)', [sys.executable, '-m', 'ruff', 'check']):
         print("\n*** Lint FAILED ***")
         print("Fix the findings, or apply the auto-fixable subset: ruff check --fix")
         all_passed = False
 
     # Step 2: Type check
     if all_passed:
-        if not run_command('mypy (type check)', ['mypy']):
+        if not run_command('mypy (type check)', [sys.executable, '-m', 'mypy']):
             print("\n*** Type check FAILED ***")
             print("Fix the type errors before pushing.")
             all_passed = False
